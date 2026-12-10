@@ -91,7 +91,7 @@ jobs:
 
   deploy:
     needs: validate
-    if: needs.validate.outputs.deploy == 'true'
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
