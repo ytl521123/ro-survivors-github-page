@@ -411,9 +411,9 @@ try {
     const t=window.__roTest;t.close();
     const stage=t.stage('orc_village');
     if(stage?.map!=='gef_fild10'||stage.bosses.map(b=>b.id).join()!=='high_orc,goblin_leader,orc_hero')throw Error('Orc Village stage definition is incomplete');
-    // Orc Village is open in the stage picker (a card without a map shows as coming soon); Labyrinth Forest is not yet.
+    // Orc Village is open in the stage picker (a card without a map shows as coming soon).
     const index=t.We.findIndex(s=>s.id==='orc_village');
-    if(!t.We[index].map||t.We.find(s=>s.id==='labyrinth').map)throw Error('Only Orc Village should leave the coming-soon state');
+    if(!t.We[index].map)throw Error('Orc Village should not be coming soon');
     const gated=t.make('knight','orc-village-gate'),gate=gs=>t.Ym(gated,index,gs);
     if(gate(400).unlocked)throw Error('Orc Village opened before Osiris was beaten');
     gated.mvpsDefeated=['osiris'];
@@ -499,8 +499,18 @@ try {
     if(brain.haste!==.6)throw Error('Warlord\'s Roar did not haste Orc Hero');
     const nearest=w.walk.nearestWalkable(boss.x,boss.y);
     if(!Number.isFinite(boss.x)||Math.hypot(nearest[0]-boss.x,nearest[1]-boss.y)>90)throw Error('Orc Hero left the village during his HP phases');
+    // Spiral Pierce has weight 3, so with all ten skills ready and in range the real
+    // brain picks it 3 times out of a total weight of 12, about 25% of the time.
+    const spiral=brain.skills.findIndex(k=>k.name==='Estocada espiral');
+    if(brain.skills[spiral].weight!==3)throw Error('Spiral Pierce is not weighted');
+    const picks=brain.skills.map(()=>0),cast=brain.cast;brain.cast=(game,index)=>{picks[index]++;};
+    boss.x=x+150;boss.y=y;
+    for(let i=0;i<3000;i++){brain.ready.fill(0);brain.gcd=0;boss.busyUntil=0;boss.castLockUntil=0;brain.update(w,.05);}
+    brain.cast=cast;
+    const casts=picks.reduce((a,b)=>a+b,0),spiralShare=+(picks[spiral]/casts).toFixed(3),eligible=picks.filter(n=>n>0).length;
+    if(casts<2500||spiralShare<.22||spiralShare>.33)throw Error('Spiral Pierce weighting is off: '+JSON.stringify({casts,spiralShare,picks}));
     t.close();
-    return {skills:brain.skills.length,hits,phases};
+    return {skills:brain.skills.length,hits,phases,spiralShare,eligible};
   });
   console.log('Orc Hero skills:',JSON.stringify(report.orcHeroSkills));
 
@@ -508,6 +518,13 @@ try {
     const t=window.__roTest;t.close();
     const stage=t.stage('labyrinth');
     if(stage?.map!=='prt_maze02'||stage.bosses.map(b=>b.id).join()!=='vagabond_wolf,ghostring,baphomet')throw Error('Labyrinth stage definition is incomplete');
+    // Labyrinth Forest is open in the solo stage picker and unlocks after Orc Hero at GS 430.
+    const index=t.We.findIndex(s=>s.id==='labyrinth');
+    if(!t.We[index].map)throw Error('Labyrinth Forest should not be coming soon');
+    const gated=t.make('knight','labyrinth-gate'),gate=gs=>t.Ym(gated,index,gs);
+    if(gate(430).unlocked)throw Error('Labyrinth Forest opened before Orc Hero was beaten');
+    gated.mvpsDefeated=['orc_hero'];
+    if(gate(429).unlocked||!gate(430).unlocked)throw Error('Labyrinth Forest does not unlock at GS 430 after Orc Hero');
     const c=t.make('knight');await t.start(c,undefined,{...t.An,bank:1},'labyrinth');
     const w=t.getWorld();await w.world3d.whenReady();w.god=true;
     if(w.map.name!=='prt_maze02'||!w.walk)throw Error('Labyrinth map did not load');
@@ -542,18 +559,20 @@ try {
     if(!lane)throw Error('No open lane for the charge in the labyrinth');
     const along=d=>({x:lane.x+Math.cos(lane.ang)*d,y:lane.y+Math.sin(lane.ang)*d});
     const brain=w.bossBrains.get(bapho),home={x:bapho.x,y:bapho.y};w.bossBrains.delete(bapho);bapho.x=lane.x;bapho.y=lane.y;
-    const hits=[],hurt=w.hurtPlayer;w.hurtPlayer=(amount,source)=>{if(source===bapho)hits.push(w.time);};
+    const hits=[],amounts=[],hurt=w.hurtPlayer;w.hurtPlayer=(amount,source)=>{if(source===bapho){hits.push(w.time);amounts.push(amount);}};
     const playerHome={x:w.player.x,y:w.player.y},park=()=>{w.player.x=lane.x-Math.sin(lane.ang)*600;w.player.y=lane.y+Math.cos(lane.ang)*600;};
     const run=secs=>{for(let i=0;i<secs/.05;i++){w.state='playing';bapho.busyUntil=w.time+60;w.tick(.05);}};
     park();charge.run(w,bapho,{aim:()=>along(reach),rnd:()=>.5});run(1.4);
     const travelled=Math.hypot(bapho.x-lane.x,bapho.y-lane.y);
-    Object.assign(w.player,along(350));run(2);const onTrail=hits.length;
+    Object.assign(w.player,along(350));hits.length=0;amounts.length=0;run(2);const onTrail=hits.length,trailHits=[...amounts];
     park();run(2);hits.length=0;Object.assign(w.player,along(350));run(1);const afterFade=hits.length;
     w.hurtPlayer=hurt;Object.assign(w.player,playerHome);Object.assign(bapho,home);bapho.busyUntil=0;if(brain)w.bossBrains.set(bapho,brain);
     if(travelled<650)throw Error('Baphomet charge travelled only '+Math.round(travelled));
     if(onTrail<3)throw Error('Dark trail hit only '+onTrail+' times in 2 s');
     if(afterFade)throw Error('Dark trail still hurts after it faded');
-    const chargeCheck={travelled:Math.round(travelled),onTrail,afterFade};
+    // Each trail tick deals 1.5x Baphomet's attack.
+    if(trailHits.some(a=>Math.abs(a-bapho.damage*1.5)>1e-6))throw Error('Dark trail ticks are not 1.5x attack: '+trailHits+' vs '+bapho.damage);
+    const chargeCheck={travelled:Math.round(travelled),onTrail,afterFade,trailTick:trailHits[0],attack:bapho.damage};
     // Baphomet's own summon calls up Baphomet Jr. three times as strong as a wave one.
     const children=w.bossBrain(bapho).skills.find(skill=>skill.name==='¡Hijos míos!');
     if(!children)throw Error('Baphomet has no summon skill');
@@ -596,13 +615,16 @@ try {
       const brain=w.bossBrain(boss);w.bossBrains.delete(boss);
       const extra=brain.skills.find(k=>k.name===skill);
       if(!extra)throw Error('Missing stronger-boss skill '+skill);
-      const before=w.hp;
+      const before=w.hp;let lost=0;
       boss.busyUntil=w.time+extra.run(w,boss,{aim:()=>({x,y}),rnd:()=>.25});
-      for(let tick=0;tick<120;tick++){w.state='playing';w.player.x=x;w.player.y=y;w.tick(.05);}
+      // Sum the drops tick by tick: a level-up heal (30% of max HP) can otherwise
+      // cancel a 30%-of-max-HP stronger-boss hit before the end of the window.
+      for(let tick=0;tick<120;tick++){const hp=w.hp;w.state='playing';w.player.x=x;w.player.y=y;w.tick(.05);lost+=Math.max(0,hp-w.hp);}
       const nearest=w.walk.nearestWalkable(boss.x,boss.y);
       if(!Number.isFinite(boss.x)||Math.hypot(nearest[0]-boss.x,nearest[1]-boss.y)>90)throw Error(id+' left the map');
-      if(!(w.hp<before))throw Error(skill+' never hit the player');
-      outcomes.push({stage,id,skill,skills:brain.skills.length,hpLost:+(1-w.hp/before).toFixed(2)});
+      // Only a stronger-boss skill sets this per-boss hit timer, so wave monsters cannot pass for it.
+      if(!(lost>0&&t.getSpecialHitUntil(boss)>0))throw Error(skill+' never hit the player');
+      outcomes.push({stage,id,skill,skills:brain.skills.length,hpLost:+(lost/before).toFixed(2)});
       t.close();
     }
     return outcomes;
